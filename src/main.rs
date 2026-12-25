@@ -216,7 +216,7 @@ fn thinking_events(file: &Path) -> Vec<(String, String)> {
     out
 }
 
-fn feed(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<(), String> {
+fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<usize, String> {
     let mut redis = Redis::connect(redis_addr)?;
     let mut total = 0usize;
     for m in MEMBERS {
@@ -247,8 +247,69 @@ fn feed(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<(), String
             }
         }
     }
+    Ok(total)
+}
+
+fn feed(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<(), String> {
+    let total = feed_once(redis_addr, root, start)?;
     println!("published {total} thinking events to hrk:cot:<MEMBER>");
     Ok(())
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn status(redis_addr: &str) -> Result<(), String> {
+    let mut redis = Redis::connect(redis_addr)?;
+    let beat = redis.get_str("hrk:cot:status")?.unwrap_or_else(|| "{}".to_string());
+    let mut out = serde_json::Map::new();
+    out.insert("status".into(), serde_json::from_str::<Value>(&beat).unwrap_or(Value::Null));
+    let mut lengths = serde_json::Map::new();
+    for m in MEMBERS {
+        let key = stream_key(m.name);
+        let n = match redis.cmd(&["XLEN", &key])? {
+            Resp::Integer(n) => n,
+            _ => 0,
+        };
+        lengths.insert(m.name.to_string(), Value::from(n));
+    }
+    out.insert("streams".into(), Value::Object(lengths));
+    out.insert("checked_at_ms".into(), Value::from(now_ms().to_string()));
+    println!("{}", Value::Object(out));
+    Ok(())
+}
+
+fn serve(redis_addr: &str, root: &Path, interval_ms: u64) -> Result<(), String> {
+    eprintln!("cot-bus serve: redis={redis_addr} interval_ms={interval_ms} root={}", root.display());
+    loop {
+        let started = now_ms();
+        let (published, ok, error) = match feed_once(redis_addr, root, None) {
+            Ok(n) => (n, true, String::new()),
+            Err(e) => (0, false, e),
+        };
+        if let Ok(mut redis) = Redis::connect(redis_addr) {
+            let beat = serde_json::json!({
+                "service": "cot-bus",
+                "pid": std::process::id(),
+                "ok": ok,
+                "error": error,
+                "published_this_cycle": published,
+                "interval_ms": interval_ms,
+                "cycle_started_ms": started.to_string(),
+                "alive_at_ms": now_ms().to_string(),
+            });
+            if let Err(e) = redis.set_str("hrk:cot:status", &beat.to_string()) {
+                eprintln!("cot-bus serve: heartbeat failed: {e}");
+            }
+        } else if !ok {
+            eprintln!("cot-bus serve: {error}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+    }
 }
 
 fn read_member(redis_addr: &str, member: &str, count: usize) -> Result<(), String> {
@@ -294,7 +355,7 @@ fn read_member(redis_addr: &str, member: &str, count: usize) -> Result<(), Strin
 }
 
 fn usage() -> ! {
-    eprintln!("usage:\n  cot-bus feed [--redis ADDR] [--root DIR] [--start RFC3339]\n  cot-bus read MEMBER [--redis ADDR] [--count N]");
+    eprintln!("usage:\n  cot-bus feed [--redis ADDR] [--root DIR] [--start RFC3339]\n  cot-bus read MEMBER [--redis ADDR] [--count N]\n  cot-bus serve [--redis ADDR] [--root DIR] [--interval-ms N]\n  cot-bus status [--redis ADDR]");
     std::process::exit(2);
 }
 
@@ -305,6 +366,7 @@ fn main() {
     let mut root = env::var("USERPROFILE").or_else(|_| env::var("HOME")).unwrap_or_default();
     let mut start: Option<String> = None;
     let mut count = 50usize;
+    let mut interval_ms = 2000u64;
     let mut pos: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -313,12 +375,15 @@ fn main() {
             "--root" => { i += 1; if let Some(v) = args.get(i) { root = v.clone(); } }
             "--start" => { i += 1; if let Some(v) = args.get(i) { start = Some(v.clone()); } }
             "--count" => { i += 1; if let Some(v) = args.get(i) { count = v.parse().unwrap_or(50); } }
+            "--interval-ms" => { i += 1; if let Some(v) = args.get(i) { interval_ms = v.parse().unwrap_or(2000); } }
             _ => pos.push(args[i].clone()),
         }
         i += 1;
     }
     let result = match cmd {
         "feed" => feed(&redis, &PathBuf::from(root), start.as_deref()),
+        "serve" => serve(&redis, &PathBuf::from(root), interval_ms),
+        "status" => status(&redis),
         "read" => {
             let Some(member) = pos.get(0) else { usage() };
             read_member(&redis, member, count)
