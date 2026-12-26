@@ -21,6 +21,11 @@ const MEMBERS: &[Member] = &[
     Member { name: "LAMPORT", rel: ".omp/profiles/habitat-small-files/agent/sessions/--C--habitat-members-SMALL-FILES-hrk--" },
     Member { name: "CODD", rel: ".omp/profiles/habitat-free-model/agent/sessions/--C--habitat-members-FREE-MODEL-work--" },
     Member { name: "ENGELBART", rel: ".omp/profiles/habitat-team-page/agent/sessions/--C--habitat-members-TEAM-PAGE-key--" },
+    Member { name: "NEON-INDEPENDENT", rel: ".omp/profiles/habitat-neon-independent/agent/sessions/--C--filmbench-neon-independent--" },
+    Member { name: "TORRANCE", rel: ".omp/profiles/habitat-torrance/agent/sessions/--C--filmbench-neon-TORRANCE--" },
+    Member { name: "BRESSON", rel: ".omp/profiles/habitat-bresson/agent/sessions/--C--filmbench-neon-BRESSON--" },
+    Member { name: "PIRANESI", rel: ".omp/profiles/habitat-piranesi/agent/sessions/--C--filmbench-neon-PIRANESI--" },
+    Member { name: "NOETHER", rel: ".omp/profiles/habitat-noether/agent/sessions/--C--filmbench-neon-NOETHER--" },
 ];
 
 fn stream_key(member: &str) -> String {
