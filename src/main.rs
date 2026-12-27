@@ -223,8 +223,20 @@ fn thinking_events(file: &Path) -> Vec<(String, String)> {
     out
 }
 
-/// `read` remembers how long each session file was, so that a file which did not grow is not read again.
-fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>, read: &mut std::collections::HashMap<PathBuf, u64>) -> Result<usize, String> {
+/// How long a session file was when a member's thoughts were last taken from it, so that a file which did not grow is not read again.
+/// Marked per member: two members may share a file, and one having read it says nothing about the other.
+#[derive(Default)]
+struct ReadMarks(std::collections::HashMap<(&'static str, PathBuf), u64>);
+impl ReadMarks {
+    fn is_read(&self, member: &'static str, file: &Path, size: u64) -> bool {
+        self.0.get(&(member, file.to_path_buf())) == Some(&size)
+    }
+    fn mark(&mut self, member: &'static str, file: PathBuf, size: u64) {
+        self.0.insert((member, file), size);
+    }
+}
+
+fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>, read: &mut ReadMarks) -> Result<usize, String> {
     let mut redis = Redis::connect(redis_addr)?;
     let mut total = 0usize;
     for m in MEMBERS {
@@ -232,7 +244,7 @@ fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>, read: &mut std:
             continue;
         };
         let size = fs::metadata(&file).map(|x| x.len()).unwrap_or(0);
-        if read.get(&file) == Some(&size) {
+        if read.is_read(m.name, &file, size) {
             continue;
         }
         let cursor = redis.get_str(&cursor_key(m.name))?.unwrap_or_default();
@@ -257,7 +269,7 @@ fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>, read: &mut std:
                 Err(e) => return Err(format!("{member}: {e}", member = m.name)),
             }
         }
-        read.insert(file, size);
+        read.mark(m.name, file, size);
     }
     Ok(total)
 }
@@ -297,7 +309,7 @@ fn status(redis_addr: &str) -> Result<(), String> {
 
 fn serve(redis_addr: &str, root: &Path, interval_ms: u64) -> Result<(), String> {
     eprintln!("cot-bus serve: redis={redis_addr} interval_ms={interval_ms} root={}", root.display());
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = ReadMarks::default();
     loop {
         let started = now_ms();
         let (published, ok, error) = match feed_once(redis_addr, root, None, &mut seen) {
@@ -463,6 +475,16 @@ mod tests {
         let got = latest_session(&root, &["new", "old", "missing"]).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert!(got.ends_with("2026-12-26T00-00-00.jsonl"), "{got:?}");
+    }
+
+    #[test]
+    fn a_file_read_for_one_member_is_still_unread_for_another() {
+        let file = Path::new("shared.jsonl");
+        let mut read = ReadMarks::default();
+        read.mark("HABITAT", file.into(), 10);
+        assert!(read.is_read("HABITAT", file, 10));
+        assert!(!read.is_read("HABITAT", file, 11));
+        assert!(!read.is_read("BOYD", file, 10));
     }
 
     #[test]
