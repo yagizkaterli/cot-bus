@@ -11,21 +11,24 @@ const DEFAULT_REDIS: &str = "127.0.0.1:6390";
 
 struct Member {
     name: &'static str,
-    rel: &'static str,
+    /// Session folders; the newest session of all of them is the member's present one.
+    dirs: &'static [&'static str],
 }
 const MEMBERS: &[Member] = &[
-    Member { name: "ARIADNE", rel: ".pi/agent/sessions/--C--herakles-.herakles--" },
-    Member { name: "BOYD", rel: ".omp/agent/sessions/--C--habitat--" },
-    Member { name: "DEMING", rel: ".omp/profiles/habitat-shared-ruler/agent/sessions/--C--habitat-members-SHARED-RULER-work--" },
-    Member { name: "KAHNEMAN", rel: ".omp/profiles/habitat-score-command/agent/sessions/--C--habitat-members-SCORE-COMMAND-work--" },
-    Member { name: "LAMPORT", rel: ".omp/profiles/habitat-small-files/agent/sessions/--C--habitat-members-SMALL-FILES-hrk--" },
-    Member { name: "CODD", rel: ".omp/profiles/habitat-free-model/agent/sessions/--C--habitat-members-FREE-MODEL-work--" },
-    Member { name: "ENGELBART", rel: ".omp/profiles/habitat-team-page/agent/sessions/--C--habitat-members-TEAM-PAGE-key--" },
-    Member { name: "NEON-INDEPENDENT", rel: ".omp/profiles/habitat-neon-independent/agent/sessions/--C--filmbench-neon-independent--" },
-    Member { name: "TORRANCE", rel: ".omp/profiles/habitat-torrance/agent/sessions/--C--filmbench-neon-TORRANCE--" },
-    Member { name: "BRESSON", rel: ".omp/profiles/habitat-bresson/agent/sessions/--C--filmbench-neon-BRESSON--" },
-    Member { name: "PIRANESI", rel: ".omp/profiles/habitat-piranesi/agent/sessions/--C--filmbench-neon-PIRANESI--" },
-    Member { name: "NOETHER", rel: ".omp/profiles/habitat-noether/agent/sessions/--C--filmbench-neon-NOETHER--" },
+    Member { name: "ARIADNE", dirs: &[".pi/agent/sessions/--C--herakles-.herakles--"] },
+    Member { name: "BENCHMARK", dirs: &[".omp/agent/sessions/--C--benchmark-bootstrap-omp--"] },
+    Member { name: "HABITAT", dirs: &[".pi/agent/sessions/--C--habitat--"] },
+    Member { name: "BOYD", dirs: &[".omp/agent/sessions/--C--habitat--"] },
+    Member { name: "DEMING", dirs: &[".omp/profiles/habitat-shared-ruler/agent/sessions/--C--habitat-members-SHARED-RULER-work--"] },
+    Member { name: "KAHNEMAN", dirs: &[".omp/profiles/habitat-score-command/agent/sessions/--C--habitat-members-SCORE-COMMAND-work--"] },
+    Member { name: "LAMPORT", dirs: &[".omp/profiles/habitat-small-files/agent/sessions/--C--habitat-members-SMALL-FILES-hrk--"] },
+    Member { name: "CODD", dirs: &[".omp/profiles/habitat-free-model/agent/sessions/--C--habitat-members-FREE-MODEL-work--", ".pi/agent/sessions/--C--filmbench-rok-CODD--"] },
+    Member { name: "ENGELBART", dirs: &[".omp/profiles/habitat-team-page/agent/sessions/--C--habitat-members-TEAM-PAGE-key--", ".pi/agent/sessions/--C--filmbench-rok-ENGELBART--"] },
+    Member { name: "NEON-INDEPENDENT", dirs: &[".omp/profiles/habitat-neon-independent/agent/sessions/--C--filmbench-neon-independent--"] },
+    Member { name: "TORRANCE", dirs: &[".omp/profiles/habitat-torrance/agent/sessions/--C--filmbench-neon-TORRANCE--"] },
+    Member { name: "BRESSON", dirs: &[".omp/profiles/habitat-bresson/agent/sessions/--C--filmbench-neon-BRESSON--"] },
+    Member { name: "PIRANESI", dirs: &[".omp/profiles/habitat-piranesi/agent/sessions/--C--filmbench-neon-PIRANESI--"] },
+    Member { name: "NOETHER", dirs: &[".omp/profiles/habitat-noether/agent/sessions/--C--filmbench-neon-NOETHER--"] },
 ];
 
 fn stream_key(member: &str) -> String {
@@ -154,10 +157,9 @@ impl Redis {
     }
 }
 
-fn latest_session(dir: &Path) -> Option<PathBuf> {
-    let rd = fs::read_dir(dir).ok()?;
+fn latest_session(root: &Path, dirs: &[&str]) -> Option<PathBuf> {
     let mut best: Option<(i64, PathBuf)> = None;
-    for ent in rd.flatten() {
+    for ent in dirs.iter().filter_map(|d| fs::read_dir(root.join(d)).ok()).flat_map(|r| r.flatten()) {
         let name = ent.file_name().to_string_lossy().to_string();
         if !name.ends_with(".jsonl") || name.len() < 20 || name.as_bytes()[4] != b'-' {
             continue;
@@ -221,14 +223,18 @@ fn thinking_events(file: &Path) -> Vec<(String, String)> {
     out
 }
 
-fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<usize, String> {
+/// `read` remembers how long each session file was, so that a file which did not grow is not read again.
+fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>, read: &mut std::collections::HashMap<PathBuf, u64>) -> Result<usize, String> {
     let mut redis = Redis::connect(redis_addr)?;
     let mut total = 0usize;
     for m in MEMBERS {
-        let dir = root.join(m.rel);
-        let Some(file) = latest_session(&dir) else {
+        let Some(file) = latest_session(root, m.dirs) else {
             continue;
         };
+        let size = fs::metadata(&file).map(|x| x.len()).unwrap_or(0);
+        if read.get(&file) == Some(&size) {
+            continue;
+        }
         let cursor = redis.get_str(&cursor_key(m.name))?.unwrap_or_default();
         let lower = start.unwrap_or("").to_string();
         let mut seq = 0usize;
@@ -251,12 +257,13 @@ fn feed_once(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<usize
                 Err(e) => return Err(format!("{member}: {e}", member = m.name)),
             }
         }
+        read.insert(file, size);
     }
     Ok(total)
 }
 
 fn feed(redis_addr: &str, root: &Path, start: Option<&str>) -> Result<(), String> {
-    let total = feed_once(redis_addr, root, start)?;
+    let total = feed_once(redis_addr, root, start, &mut Default::default())?;
     println!("published {total} thinking events to hrk:cot:<MEMBER>");
     Ok(())
 }
@@ -290,9 +297,10 @@ fn status(redis_addr: &str) -> Result<(), String> {
 
 fn serve(redis_addr: &str, root: &Path, interval_ms: u64) -> Result<(), String> {
     eprintln!("cot-bus serve: redis={redis_addr} interval_ms={interval_ms} root={}", root.display());
+    let mut seen = std::collections::HashMap::new();
     loop {
         let started = now_ms();
-        let (published, ok, error) = match feed_once(redis_addr, root, None) {
+        let (published, ok, error) = match feed_once(redis_addr, root, None, &mut seen) {
             Ok(n) => (n, true, String::new()),
             Err(e) => (0, false, e),
         };
@@ -359,8 +367,35 @@ fn read_member(redis_addr: &str, member: &str, count: usize) -> Result<(), Strin
     Ok(())
 }
 
+/// What the others think now: the last `count` thoughts of every member but `me` who thought within `hours`.
+/// Fails if the feed is silent: old thoughts must not look like new ones.
+fn peers(redis_addr: &str, me: &str, count: usize, hours: u64) -> Result<(), String> {
+    let mut redis = Redis::connect(redis_addr)?;
+    let beat: Value = serde_json::from_str(&redis.get_str("hrk:cot:status")?.unwrap_or_default()).unwrap_or(Value::Null);
+    let alive = beat["alive_at_ms"].as_str().and_then(|x| x.parse::<u128>().ok()).unwrap_or(0);
+    let quiet = now_ms().saturating_sub(alive) / 1000;
+    if quiet > 60 {
+        return Err(format!("the feed has been silent for {quiet} s"));
+    }
+    let oldest = now_ms().saturating_sub(u128::from(hours) * 3_600_000).to_string();
+    for m in MEMBERS.iter().filter(|m| !m.name.eq_ignore_ascii_case(me)) {
+        let Resp::Array(Some(list)) = redis.cmd(&["XREVRANGE", &stream_key(m.name), "+", &oldest, "COUNT", &count.to_string()])? else { continue };
+        for e in list.into_iter().rev() {
+            let Resp::Array(Some(parts)) = e else { continue };
+            let Some(Resp::Array(Some(f))) = parts.get(1) else { continue };
+            let get = |k: &str| f.chunks_exact(2).find_map(|p| match (&p[0], &p[1]) {
+                (Resp::Bulk(Some(a)), Resp::Bulk(Some(b))) if a.as_slice() == k.as_bytes() => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            }).unwrap_or_default();
+            let body: String = get("body").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect();
+            println!("{} {} {body}", m.name, get("ts").get(..16).unwrap_or(""));
+        }
+    }
+    Ok(())
+}
+
 fn usage() -> ! {
-    eprintln!("usage:\n  cot-bus feed [--redis ADDR] [--root DIR] [--start RFC3339]\n  cot-bus read MEMBER [--redis ADDR] [--count N]\n  cot-bus serve [--redis ADDR] [--root DIR] [--interval-ms N]\n  cot-bus status [--redis ADDR]");
+    eprintln!("usage:\n  cot-bus feed [--redis ADDR] [--root DIR] [--start RFC3339]\n  cot-bus read MEMBER [--redis ADDR] [--count N]\n  cot-bus peers MEMBER [--redis ADDR] [--count N] [--hours N]   what the others think now\n  cot-bus serve [--redis ADDR] [--root DIR] [--interval-ms N]\n  cot-bus status [--redis ADDR]");
     std::process::exit(2);
 }
 
@@ -372,6 +407,7 @@ fn main() {
     let mut start: Option<String> = None;
     let mut count = 50usize;
     let mut interval_ms = 2000u64;
+    let mut hours = 12u64;
     let mut pos: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -380,6 +416,7 @@ fn main() {
             "--root" => { i += 1; if let Some(v) = args.get(i) { root = v.clone(); } }
             "--start" => { i += 1; if let Some(v) = args.get(i) { start = Some(v.clone()); } }
             "--count" => { i += 1; if let Some(v) = args.get(i) { count = v.parse().unwrap_or(50); } }
+            "--hours" => { i += 1; if let Some(v) = args.get(i) { hours = v.parse().unwrap_or(12); } }
             "--interval-ms" => { i += 1; if let Some(v) = args.get(i) { interval_ms = v.parse().unwrap_or(2000); } }
             _ => pos.push(args[i].clone()),
         }
@@ -392,6 +429,10 @@ fn main() {
         "read" => {
             let Some(member) = pos.get(0) else { usage() };
             read_member(&redis, member, count)
+        }
+        "peers" => {
+            let Some(me) = pos.get(0) else { usage() };
+            peers(&redis, me, count, hours)
         }
         _ => usage(),
     };
@@ -409,6 +450,19 @@ mod tests {
     fn stream_and_cursor_keys_are_per_member() {
         assert_eq!(stream_key("DEMING"), "hrk:cot:DEMING");
         assert_eq!(cursor_key("DEMING"), "hrk:cot:cursor:DEMING");
+    }
+
+    #[test]
+    fn the_newest_session_of_all_folders_wins() {
+        let root = env::temp_dir().join(format!("cot-bus-test-{}", std::process::id()));
+        for (dir, name) in [("old", "2026-12-25T00-00-00.jsonl"), ("new", "2026-12-26T00-00-00.jsonl")] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join(name), "").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let got = latest_session(&root, &["new", "old", "missing"]).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(got.ends_with("2026-12-26T00-00-00.jsonl"), "{got:?}");
     }
 
     #[test]
