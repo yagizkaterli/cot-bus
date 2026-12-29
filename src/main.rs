@@ -16,7 +16,7 @@ struct Member {
 }
 const MEMBERS: &[Member] = &[
     Member { name: "ARIADNE", dirs: &[".pi/agent/sessions/--C--herakles-.herakles--"] },
-    Member { name: "BENCHMARK", dirs: &[".omp/agent/sessions/--C--benchmark-bootstrap-omp--"] },
+    Member { name: "BENCHMARK", dirs: &[".omp/agent/sessions/--C--habitat-members-BENCHMARK--", ".omp/agent/sessions/--C--benchmark-bootstrap-omp--"] },
     Member { name: "HABITAT", dirs: &[".pi/agent/sessions/--C--habitat--"] },
     Member { name: "BOYD", dirs: &[".omp/agent/sessions/--C--habitat--"] },
     Member { name: "DEMING", dirs: &[".omp/profiles/habitat-shared-ruler/agent/sessions/--C--habitat-members-SHARED-RULER-work--"] },
