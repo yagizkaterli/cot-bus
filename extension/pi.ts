@@ -19,7 +19,7 @@ export function note(member: string, code: number, stdout: string, stderr: strin
 
 export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event, ctx) => {
-    if (event.messageType === "custom") return;
+    if (event.messageType === "custom" || process.env.HRK_COT === "off") return; // off: a trial or a blind review must not see the others
     const member = memberOf(ctx.cwd);
     let r = { code: 1, stdout: "", stderr: "" };
     try {
