@@ -18,6 +18,8 @@ const MEMBERS: &[Member] = &[
     Member { name: "ARIADNE", dirs: &[".pi/agent/sessions/--C--herakles-.herakles--"] },
     Member { name: "BENCHMARK", dirs: &[".omp/agent/sessions/--C--habitat-members-BENCHMARK--", ".omp/agent/sessions/--C--benchmark-bootstrap-omp--"] },
     Member { name: "HABITAT", dirs: &[".pi/agent/sessions/--C--habitat--"] },
+    Member { name: "CELL", dirs: &[".pi/agent/sessions/--C--habitat-members-CELL--"] },
+    Member { name: "RAMANUJAN", dirs: &[".pi/agent/sessions/--C--habitat-members-RAMANUJAN--"] },
     Member { name: "BOYD", dirs: &[".omp/agent/sessions/--C--habitat--"] },
     Member { name: "DEMING", dirs: &[".omp/profiles/habitat-shared-ruler/agent/sessions/--C--habitat-members-SHARED-RULER-work--"] },
     Member { name: "KAHNEMAN", dirs: &[".omp/profiles/habitat-score-command/agent/sessions/--C--habitat-members-SCORE-COMMAND-work--"] },
